@@ -118,8 +118,8 @@ fleet-rul-monitoring/
 | EDA | 2주차 | ⬜|
 | 설계 확정 (중간 점검) | 3주차 | ⬜ |
 | 베이스라인 · 모델 · 정책 | 4~7주차 | ⬜ |
-| Streamlit MVP | 8주차 | ⏳ |
-| MQTT · InfluxDB · Grafana · Docker | 9~11주차 | ⬜ |
+| Streamlit MVP | 8주차 | ✅ |
+| MQTT · InfluxDB · Grafana · Docker | 9~11주차 | ⏳ |
 | 문서화 | 12주차 | ⬜ |
 
 ---
