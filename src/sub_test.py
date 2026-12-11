@@ -11,7 +11,7 @@ def on_connect(client, userdata, flags, reason_code, prorperties):
 # 메시지가 도착할 때마다 자동으로 실행되는 함수
 def on_message(client, userdata, msg):
     data = json.loads(msg.payload)
-    print(f"[{msg.topic}] engine {data['engine_id']} cycle {data['cycle']} s2={data['s2']}")
+    print(data)
 
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id = 'inference')  # 클라이언트(창구) 만들기
 client.on_connect = on_connect
