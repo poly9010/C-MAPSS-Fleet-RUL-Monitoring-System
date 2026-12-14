@@ -12,3 +12,6 @@ scikit-learn == 1.6.1
 lightgbm
 shap
 streamlit
+psycopg == 3.3.10
+postgresql == 18.7
+python-dotenv == 1.2.4
