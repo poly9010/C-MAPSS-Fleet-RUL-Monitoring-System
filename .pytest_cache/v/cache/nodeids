@@ -1,0 +1,14 @@
+[
+  "test/test_features.py::test_stream_matches_batch",
+  "test/test_quality.py::test_9999_is_range",
+  "test/test_quality.py::test_cycle_gap",
+  "test/test_quality.py::test_fail_streak",
+  "test/test_quality.py::test_fail_streak_passes",
+  "test/test_quality.py::test_first_row_no_cycle_check",
+  "test/test_quality.py::test_nan_is_missing",
+  "test/test_quality.py::test_normal_row_passes",
+  "test/test_quality.py::test_not_stuck_below_k",
+  "test/test_quality.py::test_status_escalates_at_m",
+  "test/test_quality.py::test_status_pass_resets",
+  "test/test_quality.py::test_stuck_at_k"
+]
