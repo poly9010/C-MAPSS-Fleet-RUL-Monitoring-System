@@ -14,6 +14,8 @@ import pandas as pd
 from src.config import ROOT
 
 OOF_PATH = ROOT / "data" / "oof" / "oof_dev.csv"
+HOLDOUT_PATH = ROOT / 'reports' / 'holdout' / 'holdout_pred.csv'
+
 T_LIST = [15, 20, 25, 30, 35, 40, 45, 50, 55, 60]
 L_LIST = [10, 20, 30]
 
@@ -37,6 +39,9 @@ def engine_alarms(oof, T, k=1):
         else:
             lead, flicker = np.nan, 0
 
+        # rows.append({"engine_id": eid, "life": life,
+        #              "lead": lead, "flicker": flicker})
+        
         rows.append({"engine_id": eid, "fold": g["fold"].iloc[0], "life": life,
                      "lead": lead, "flicker": flicker})
     return pd.DataFrame(rows)
@@ -58,6 +63,7 @@ def summarize(eng, L):
     }
 
 
+
 def missed_engines(eng, L):
     """놓친 엔진 목록 (수명과 함께 보면 어떤 엔진이 놓치는지 알 수 있음)."""
     missed = eng["lead"].isna() | (eng["lead"] < L)
@@ -66,14 +72,18 @@ def missed_engines(eng, L):
 
 def run(k=1):
     oof = pd.read_csv(OOF_PATH)
+    
     per_T = {T: engine_alarms(oof, T, k) for T in T_LIST}   # L과 무관하므로 T마다 한 번만 계산
+    # per_T[40].to_csv('./reports/mqtt/expected_alarms.csv')
     tables = {}
     for L in L_LIST:
         table = pd.DataFrame([{"T": T, **summarize(per_T[T], L)} for T in T_LIST]).set_index("T")
         tables[L] = table
         print(f"\n===== L = {L} (k = {k}) =====")
         print(table.to_string())
-        print(missed_engines())
+        T = 40 #T는 40으로 정함
+        print(missed_engines(per_T[T],L))
+        
 
     return tables, per_T
 
