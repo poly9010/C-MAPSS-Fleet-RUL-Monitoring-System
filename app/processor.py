@@ -1,23 +1,40 @@
 #처리기
+'''
+발행자로부터 받는 메세지 형태(json)
+
+{"engine_id": 8, "cycle": 31,
+ "op1": -0.0007, "op2": -0.0004, "op3": 100.0,
+ "s2": 641.82, "s3": 1589.7, "s4": 1400.6, "s7": 554.36, "s8": 2388.06,
+ "s9": 9046.19, "s11": 47.47, "s12": 521.66, "s13": 2388.02, "s14": 8138.62,
+ "s15": 8.4195, "s17": 392.0, "s20": 39.06, "s21": 23.419}
+
+'''
+
+import json
 import time
+from collections import deque
+
+import joblib
 import pandas as pd
 import paho.mqtt.client as mqtt
-from collections import deque
-import json
-import joblib
 
-from src.config import DATA_PROCESSED, SPLIT_PATH, WINDOW_N, MODEL_PATH, TICK_SEC
+from src.config import ROOT, WINDOW_N, MODEL_PATH, TICK_SEC
 from src.quality import load_json, check_row, update_qc_status
 from src.predict import predict_fleet
 from src.judge import update_alarm, ALARM_NAME
 
+OUT_DIR = ROOT / 'reports' / 'mqtt'
+OUT_DIR.mkdir(parents=True, exist_ok=True)
+
 model = joblib.load(MODEL_PATH)
 qc_stats = load_json()
-inbox = deque()
-# 엔진별 상태 (MVP의 session_state와 같음.)
+inbox = deque()   # (종류, 내용). 콜백 스레드가 넣고 메인 루프가 꺼냄
+
+# 엔진별 상태 (MVP의 session_state와 같음)
 buffer, last_cycle, fail_streak, qc_status = {}, {}, {}, {}
 pred, pred_cycle, alarm, alarm_cycle = {}, {}, {}, {}
-
+life, finished = {}, {}   # 종료 메시지로 채움 (처리기는 수명을 미리 모름)
+pred_log = []      
 def init_engine(eid):
     """처음 보는 엔진이면 상태를 만들어 줌 (처리기는 엔진 목록을 미리 모름)"""
     buffer[eid] = deque(maxlen=WINDOW_N)
@@ -28,62 +45,110 @@ def init_engine(eid):
     pred_cycle[eid] = None
     alarm[eid] = 0
     alarm_cycle[eid] = None
+    life[eid] = None
+    finished[eid] = False
 
 def on_connect(client, userdata, flags, reason_code, prorperties):
     if reason_code.is_failure:
         print('접속 실패 : ',reason_code)
         return
     print('접속 성공')
-    client.subscribe('fleet/FD001/engine/+/sensors',qos=1)
+    client.subscribe([('fleet/FD001/engine/+/sensors',1),
+                      ('fleet/FD001/engine/+/status',1)]
+                    )
 
 # 메시지가 도착할 때마다 자동으로 실행되는 함수
 def on_message(client, userdata, msg):
     try:
-        inbox.append(json.loads(msg.payload))
+        kind = 'status' if msg.topic.endswith('/status') else 'sensor' #상태,sensor값 함께 저장
+        inbox.append((kind, json.loads(msg.payload)))
+
     except Exception as e:
         print('처리 실패 : ',repr(e))
 
-def quality_check(msgs): # 현재 inbox에 있는 모든 메세지 품질검사
+def round_split(sensors): # 만약 대기 걸린 메세지에 [엔진8 사이클100, 엔진9 사이클100, 엔진8 사이클101, 엔진9 사이클101, 엔진10 사이클100] 이런식으로 들어가있다면
+    # 엔진마다 한 행씩만 한번의 라운드에 들어가도록 처리
+    
+    rounds = []
+    for item in sensors:
+        eid = int(item['engine_id'])
+        for r in rounds:
+            if eid not in r:
+                r[eid] = item
+                break
+        else:
+            rounds.append({eid:item})
+    
+    return rounds
+
+def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
     new_row = {}
-    for item in msgs:
-        try:
-            eid = int(item['engine_id']) # row의 eid 저장
-            
-            if eid not in buffer:
-                init_engine(eid)
-            
-            fails = check_row(item,last_cycle[eid],buffer[eid],qc_stats)
-            fail_streak[eid],qc_status[eid] = update_qc_status(fails,fail_streak[eid])
-            last_cycle[eid] = item['cycle'] # 가장 최근 사이클 저장
-
-            if qc_status[eid] == '정상':
-                buffer[eid].append(item)
-                new_row[eid] = buffer[eid]
-
-            else:
-                print(f'엔진 {eid} 사이클 {int(item["cycle"])} | {qc_status[eid]} {fails}')
+    for eid,item in rows.items():
         
-        except Exception as e:
-            print('처리 실패 : ',e)
-    
-    return new_row
+        if eid not in buffer:
+            init_engine(eid)
+
+        # 중복(Qos 1) : 이미 처리한 사이클이면 버림
+        if last_cycle[eid] is not None and item["cycle"] <= last_cycle[eid]:
+            print(f'엔진 {eid} 사이클 {item["cycle"]} | 중복 무시')
+            continue
         
-def predict(quaility_check_row): #특징계산 및 예측
-    result = predict_fleet(model,quaility_check_row)
-    return result
+        fails = check_row(item,last_cycle[eid],buffer[eid],qc_stats)
+        fail_streak[eid],qc_status[eid] = update_qc_status(fails,fail_streak[eid])
+        last_cycle[eid] = item["cycle"] # 가장 최근 사이클 저장
+
+        if qc_status[eid] == '정상':
+            buffer[eid].append(item)
+            new_row[eid] = buffer[eid]
+
+        else:
+            print(f'엔진 {eid} 사이클 {int(item["cycle"])} | {qc_status[eid]} {fails}')
     
-def set_alarm(result):
+    result = predict_fleet(model,new_row)
     for eid, rul in result.items():
         pred[eid] = rul
         pred_cycle[eid] = buffer[eid][-1]['cycle']
+        pred_log.append((eid,pred_cycle[eid],rul))
+
         old = alarm[eid]
         alarm[eid] = update_alarm(old, rul, len(buffer[eid]))
         if alarm[eid] > old:
             if alarm_cycle[eid] is None:
                 alarm_cycle[eid] = pred_cycle[eid]          # ★ [eid]
             print(f'🚨 엔진 {eid} : {ALARM_NAME[alarm[eid]]} (예측 RUL {rul:.1f})')
-        
+    
+    return len(result)
 
+def handle_status(item):
+    # 종료 메세지 : 마지막 사이클 = 수명(고장시점)
+    eid = int(item['engine_id'])
+    if eid not in buffer:
+        init_engine(eid)
+    life[eid] = item['last_cycle']
+    finished[eid] = True
+    if alarm_cycle[eid] is None:
+        print(f'엔진 {eid} 고장 (사이클 {life[eid]}) & 알람 없이 고장')
+    else :
+        print(f'엔진 {eid} 고장 (사이클 {life[eid]}) & {life[eid] - alarm_cycle[eid]} 사이클 전 첫 알람')
+
+
+
+def save_results():
+    # 엔진별 결과표 출력 + 저장
+    rows = []
+    for eid in sorted(buffer):
+        lead = None
+        if alarm_cycle[eid] is not None and life[eid] is not None:
+            lead = life[eid] - alarm_cycle[eid]   # 첫 알람 때의 실제 RUL
+        rows.append({'engine_id': eid, 'alarm_cycle': alarm_cycle[eid],
+                     'life': life[eid], 'lead': lead, 'final_stage': alarm[eid],'alarm_cycle':life[eid]-lead})
+    df = pd.DataFrame(rows)
+    print(df.to_string(index=False))
+    df.to_csv(OUT_DIR / 'mqtt_alarms.csv', index=False)
+    pd.DataFrame(pred_log, columns=['engine_id', 'cycle', 'pred']) \
+      .to_csv(OUT_DIR / 'mqtt_pred.csv', index=False)
+    print(f'저장 : {OUT_DIR}')
+    
 
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id = 'processor-01')  # 클라이언트(창구) 만들기
 client.on_connect = on_connect
@@ -104,15 +169,27 @@ try:
                 break
         if not msgs:
             continue
-
-        new_row = quality_check(msgs)                       # ★ msgs 전달
-        result = predict(new_row)
-        set_alarm(result)
+        
+        sensors = [d for k,d in msgs if k == 'sensor']
+        status = [d for k,d in msgs if k == 'status']
+        
+        rounds = round_split(sensors)
+        n_pred = sum(process_round(r) for r in rounds)     
+        
+        for s in status:
+            handle_status(s)
 
         ms = (time.perf_counter() - t0) * 1000              # ★ 성능 확인용
-        print(f'배치: 메시지 {len(msgs)}개 · 예측 {len(result)}대 · {ms:.0f}ms · 대기 {len(inbox)}개')
+        print(f'배치: 메시지 {len(msgs)}개 · 라운드 {len(rounds)} · 예측 {n_pred}건 · '
+              f'{ms:.0f}ms · 대기 {len(inbox)}개')
+
+        if finished and all(finished.values()):   # 받은 엔진이 모두 끝나면 종료
+            print('모든 엔진 종료')
+            break
+
 except KeyboardInterrupt:
     print('종료')
 finally:
     client.loop_stop()
     client.disconnect()
+    save_results()
