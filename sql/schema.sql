@@ -2,6 +2,9 @@ CREATE TABLE IF NOT EXISTS sensors( --센서값
     engine_id INTEGER NOT NULL, 
     cycle INTEGER NOT NULL,
     ts TIMESTAMPTZ NOT NULL,
+    op1 DOUBLE PRECISION,
+    op2 DOUBLE PRECISION,
+    op3 DOUBLE PRECISION,
     s2 DOUBLE PRECISION,
     s3 DOUBLE PRECISION,
     s4 DOUBLE PRECISION,
@@ -34,7 +37,7 @@ CREATE TABLE IF NOT EXISTS events ( --이벤트 발생시 db
     engine_id INTEGER NOT NULL,
     cycle INTEGER NOT NULL,
     ts TIMESTAMPTZ NOT NULL,
-    event_type TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK(event_type IN ('alarm_0','alarm_1','alarm_2','sensor_check','end')),
     PRIMARY KEY (engine_id,cycle,event_type)
 );
 
