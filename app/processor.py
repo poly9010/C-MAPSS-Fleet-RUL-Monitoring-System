@@ -87,7 +87,7 @@ def round_split(sensors): # 만약 대기 걸린 메세지에 [엔진8 사이클
 
 def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
     new_row = {}
-    data_list = []
+    # data_list = []
     ts_dic = {}
     for eid,item in rows.items():
         if eid not in buffer:
@@ -100,7 +100,8 @@ def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
 
         data_format = dict(item)
         ts_dic[eid] = data_format['ts']
-        data_list.append(data_format)
+        sensors_storage.append(data_format)
+        # data_list.append(data_format)
 
         fails = check_row(item,last_cycle[eid],buffer[eid],qc_stats)
         old_qc_status[eid] = qc_status[eid]
@@ -112,11 +113,12 @@ def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
             new_row[eid] = buffer[eid]
         else:
             if old_qc_status[eid] != '센서 점검 필요' and qc_status[eid] == '센서 점검 필요':
-                insert_events(conn,{'engine_id':eid,'cycle':last_cycle[eid],'ts':ts_dic[eid],'event_type':'sensor_check'})
+                events_storage.append({'engine_id':eid,'cycle':last_cycle[eid],'ts':ts_dic[eid],'event_type':'sensor_check'})
+                #insert_events(conn,{'engine_id':eid,'cycle':last_cycle[eid],'ts':ts_dic[eid],'event_type':'sensor_check'})
             print(f'엔진 {eid} 사이클 {int(item["cycle"])} | {qc_status[eid]} {fails}')
         
     #sensors 테이블에 insert
-    insert_sensors(conn,data_list)
+    # insert_sensors(conn,data_list)
         
     result = predict_fleet(model,new_row)
     predictions_data_list = []
@@ -132,15 +134,18 @@ def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
             if alarm_cycle[eid] is None:
                 alarm_cycle[eid] = pred_cycle[eid]          # ★ [eid]
             #event 발생 - events db insert
-            insert_events(conn,dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],'event_type':f'alarm_{alarm[eid]}'}))
+            events_storage.append(dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],'event_type':f'alarm_{alarm[eid]}'}))
+            # insert_events(conn,dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],'event_type':f'alarm_{alarm[eid]}'}))
             print(f'🚨 엔진 {eid} : {ALARM_NAME[alarm[eid]]} (예측 RUL {rul:.1f})')
         
-        predictions_data_format = dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],
-                                   'qc_status':qc_status[eid],'buffer_len':len(buffer[eid]),'pred_rul':result[eid],'alarm_stage':alarm[eid]})
-        predictions_data_list.append(predictions_data_format)
+        # predictions_data_format = dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],
+        #                            'qc_status':qc_status[eid],'buffer_len':len(buffer[eid]),'pred_rul':result[eid],'alarm_stage':alarm[eid]})
+        predictions_storage.append(dict({'engine_id':eid,'cycle':pred_cycle[eid],'ts':ts_dic[eid],
+                                   'qc_status':qc_status[eid],'buffer_len':len(buffer[eid]),'pred_rul':result[eid],'alarm_stage':alarm[eid]}))
+        # predictions_data_list.append(predictions_data_format)
     
     #predictions 테이블에 insert
-    insert_predictions(conn,predictions_data_list)
+    # insert_predictions(conn,predictions_data_list)
     
     return len(result)
 
@@ -151,7 +156,8 @@ def handle_status(item):
         init_engine(eid)
     life[eid] = item['last_cycle']
     finished[eid] = True
-    insert_events(conn,dict({'engine_id':eid,'cycle':life[eid],'ts':item['ts'],'event_type':'end'}))
+    events_storage.append(dict({'engine_id':eid,'cycle':life[eid],'ts':item['ts'],'event_type':'end'}))
+    # insert_events(conn,dict({'engine_id':eid,'cycle':life[eid],'ts':item['ts'],'event_type':'end'}))
     if alarm_cycle[eid] is None:
         print(f'엔진 {eid} 고장 (사이클 {life[eid]}) & 알람 없이 고장')
     else :
@@ -199,40 +205,47 @@ try:
         msgs = []
         while True:
             try:
-                msgs.append(inbox.popleft())                # ★
-            except IndexError:                              # ★
+                msgs.append(inbox.popleft())
+            except IndexError:
                 break
         if not msgs:
             continue
-        
+
+        # 이번 틱에 저장할 행 (process_round, handle_status가 채움)
+        sensors_storage = []
+        predictions_storage = []
+        events_storage = []
+
         sensors = [d for k,d in msgs if k == 'sensor']
         status = [d for k,d in msgs if k == 'status']
-        
         rounds = round_split(sensors)
-        n_pred = 0
 
-        # 실행 도중 DB가 끊긴 상태면 이번 틱 시작 전에 재연결 시도 (실패해도 판단은 계속)
+        # ① 판단 : DB 상태와 무관하게 항상 실행
+        n_pred = sum(process_round(r) for r in rounds)
+        for s in status:
+            handle_status(s)
+
+        # ② 저장 : 실패해도 이번 틱 저장만 포기 (판단 결과는 이미 반영됨)
         if not db_ok(conn):
             print('DB 연결 재시도')
             conn = connect()
 
-        try :
-            n_pred = sum(process_round(r) for r in rounds) 
-            
-            for s in status:
-                handle_status(s)
-            if db_ok(conn):
-                conn.commit()  #connect_db의 모든 함수를 호출한 이후에 commit : 한 틱에 한번씩  commit해야 grafana에 실시간으로 반영이 가능함
-                
-        except psycopg2.Error as e:
-            # 이번 틱의 저장만 취소. 연결이 끊긴 경우는 다음 틱 시작 때 재연결
-            if db_ok(conn):
-                conn.rollback()
-                print('insert Error 발생 : Rollback :', e)
-            else :
-                print('DB 연결 끊김 : 이번 틱 저장 건너뜀 :', e)
+        if db_ok(conn):
+            try:
+                insert_sensors(conn,sensors_storage)
+                insert_predictions(conn,predictions_storage)
+                insert_events(conn,events_storage)
+                conn.commit()   # 틱당 1회 commit → Grafana 실시간 반영
+            except psycopg2.Error as e:
+                if db_ok(conn):
+                    conn.rollback()
+                    print('insert Error 발생 : Rollback :', e)
+                else:
+                    print('DB 연결 끊김 : 이번 틱 저장 건너뜀 :', e)
+        else:
+            print('DB 미연결 : 이번 틱 저장 건너뜀')
 
-        ms = (time.perf_counter() - t0) * 1000              # ★ 성능 확인용
+        ms = (time.perf_counter() - t0) * 1000
         print(f'배치: 메시지 {len(msgs)}개 · 라운드 {len(rounds)} · 예측 {n_pred}건 · '
               f'{ms:.0f}ms · 대기 {len(inbox)}개')
 
@@ -249,4 +262,3 @@ finally:
     if db_ok(conn):
         conn.close()
     save_results()   # 검증 기준(mqtt_pred.csv, mqtt_alarms.csv)
-
