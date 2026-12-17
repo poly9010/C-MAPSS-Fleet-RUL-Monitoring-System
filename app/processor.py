@@ -223,6 +223,7 @@ try:
                 handle_status(s)
             if db_ok(conn):
                 conn.commit()  #connect_db의 모든 함수를 호출한 이후에 commit : 한 틱에 한번씩  commit해야 grafana에 실시간으로 반영이 가능함
+                
         except psycopg2.Error as e:
             # 이번 틱의 저장만 취소. 연결이 끊긴 경우는 다음 틱 시작 때 재연결
             if db_ok(conn):
