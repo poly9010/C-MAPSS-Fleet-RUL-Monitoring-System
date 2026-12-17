@@ -44,7 +44,7 @@ def insert_events(conn,row):
     if not db_ok(conn):
         return
     with conn.cursor() as cur:
-        cur.execute(sql_events,row)
+        cur.executemany(sql_events,row)
 
 def connect():
     try:
