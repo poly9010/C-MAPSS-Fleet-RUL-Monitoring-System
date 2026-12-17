@@ -1,17 +1,10 @@
 python == 3.10.17
-pandas == 2.2.3
-numpy == 2.2.4
-joblib == 1.4.2
+pandas == 3.1.0
+numpy == 2.4.6
+joblib == 1.6.0
+scipy == 1.17.1
 streamlit == 1.65.0
-polars 
-duckdb
-pyarrow
-matplotlib
-plotly
 scikit-learn == 1.6.1
-lightgbm
-shap
-streamlit
+paho-mqtt == 2.2.0
 psycopg2 == 2.9.13
-postgresql == 18.7
 python-dotenv == 1.2.4
