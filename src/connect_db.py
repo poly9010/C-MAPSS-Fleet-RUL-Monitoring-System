@@ -21,18 +21,28 @@ on conflict (engine_id,cycle,event_type) do nothing
 """
 
 
+def db_ok(conn):
+    """연결이 살아 있으면 True. None(연결 실패)이거나 닫힌 연결(closed != 0)이면 False"""
+    return conn is not None and conn.closed == 0
+
 #sensor 테이블에 행 추가
 def insert_sensors(conn,row_list):
+    if not db_ok(conn):   # DB가 없으면 저장만 건너뜀 (판단은 계속)
+        return
     with conn.cursor() as cur:
         cur.executemany(sql_sensors,row_list)
 
 #predictions 테이블에 행 추가
 def insert_predictions(conn,row_list):
+    if not db_ok(conn):
+        return
     with conn.cursor() as cur:
         cur.executemany(sql_predictions,row_list)    
 
 #events 테이블에 행 추가
 def insert_events(conn,row):
+    if not db_ok(conn):
+        return
     with conn.cursor() as cur:
         cur.execute(sql_events,row)
 
@@ -45,15 +55,9 @@ def connect():
         user=os.environ['PG_USER'],
         password=os.environ['PG_PASSWORD'],
         )
-        print("DB연결 성공 \nhost : localhost, database : fleet, user: fleet_app, password : xxxx")
+        return connection
+    
     except Exception as e :
-        print("DB연결 실패 : ", e)
-    return connection
+        print('DB 연결 실패 : ',e)
+        return None
 
-def commit(conn):
-    try :
-        conn.commit()
-    except Exception as e:
-        print("ROLLBACK : ",e)
-        conn.rollback()
-        

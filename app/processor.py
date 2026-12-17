@@ -2,7 +2,7 @@
 '''
 발행자로부터 받는 메세지 형태(json)
 
-{"engine_id": 8, "cycle": 31,
+{"engine_id": 8, "cycle": 31, "ts": 1797315793291,   # ts: 발행 시각 (UTC epoch ms, 틱 단위)
  "op1": -0.0007, "op2": -0.0004, "op3": 100.0,
  "s2": 641.82, "s3": 1589.7, "s4": 1400.6, "s7": 554.36, "s8": 2388.06,
  "s9": 9046.19, "s11": 47.47, "s12": 521.66, "s13": 2388.02, "s14": 8138.62,
@@ -22,9 +22,8 @@ from src.config import ROOT, WINDOW_N, MODEL_PATH, TICK_SEC
 from src.quality import load_json, check_row, update_qc_status
 from src.predict import predict_fleet
 from src.judge import update_alarm, ALARM_NAME
-from src.connect_db import insert_sensors,insert_predictions,insert_events,connect,commit
+from src.connect_db import insert_sensors,insert_predictions,insert_events,connect,db_ok
 
-import datetime
 import psycopg2 
 
 OUT_DIR = ROOT / 'reports' / 'mqtt'
@@ -113,7 +112,7 @@ def process_round(rows): # 현재 inbox에 있는 모든 메세지 품질검사
             new_row[eid] = buffer[eid]
         else:
             if old_qc_status[eid] != '센서 점검 필요' and qc_status[eid] == '센서 점검 필요':
-                insert_events(conn,{'engine_id':eid,'cycle':last_cycle[eid],'ts':ts_dic[eid],'events_type':'sensor_check'})
+                insert_events(conn,{'engine_id':eid,'cycle':last_cycle[eid],'ts':ts_dic[eid],'event_type':'sensor_check'})
             print(f'엔진 {eid} 사이클 {int(item["cycle"])} | {qc_status[eid]} {fails}')
         
     #sensors 테이블에 insert
@@ -179,7 +178,14 @@ def save_results():
 
 
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2,client_id = 'processor-01')  # 클라이언트(창구) 만들기
-conn = connect() #db연결
+
+# 시작할 때 DB가 없으면 설정 문제(.env, 서버 미실행) → 바로 종료해서 알림
+# (실행 도중 DB가 끊기는 경우는 아래 메인 루프에서 저장만 건너뛰고 계속 진행)
+conn = connect()
+if conn is None:
+    raise SystemExit('DB 연결 실패 : 처리기를 종료합니다')
+print('DB 연결 성공')
+
 client.on_connect = on_connect
 client.on_message = on_message          # 메시지가 오면 위 함수를 실행하도록 등록
 client.connect("localhost", 1883,keepalive = 60)       # 내 컴퓨터의 1883번 창구(Mosquitto)에 접속
@@ -203,11 +209,27 @@ try:
         status = [d for k,d in msgs if k == 'status']
         
         rounds = round_split(sensors)
-        n_pred = sum(process_round(r) for r in rounds) 
-        
+        n_pred = 0
 
-        for s in status:
-            handle_status(s)
+        # 실행 도중 DB가 끊긴 상태면 이번 틱 시작 전에 재연결 시도 (실패해도 판단은 계속)
+        if not db_ok(conn):
+            print('DB 연결 재시도')
+            conn = connect()
+
+        try :
+            n_pred = sum(process_round(r) for r in rounds) 
+            
+            for s in status:
+                handle_status(s)
+            if db_ok(conn):
+                conn.commit()  #connect_db의 모든 함수를 호출한 이후에 commit : 한 틱에 한번씩  commit해야 grafana에 실시간으로 반영이 가능함
+        except psycopg2.Error as e:
+            # 이번 틱의 저장만 취소. 연결이 끊긴 경우는 다음 틱 시작 때 재연결
+            if db_ok(conn):
+                conn.rollback()
+                print('insert Error 발생 : Rollback :', e)
+            else :
+                print('DB 연결 끊김 : 이번 틱 저장 건너뜀 :', e)
 
         ms = (time.perf_counter() - t0) * 1000              # ★ 성능 확인용
         print(f'배치: 메시지 {len(msgs)}개 · 라운드 {len(rounds)} · 예측 {n_pred}건 · '
@@ -215,13 +237,15 @@ try:
 
         if finished and all(finished.values()):   # 받은 엔진이 모두 끝나면 종료
             print('모든 엔진 종료')
-            commit(conn)
             break
 
 except KeyboardInterrupt:
     print('종료')
+
 finally:
     client.loop_stop()
     client.disconnect()
-    # save_results()
+    if db_ok(conn):
+        conn.close()
+    save_results()   # 검증 기준(mqtt_pred.csv, mqtt_alarms.csv)
 
