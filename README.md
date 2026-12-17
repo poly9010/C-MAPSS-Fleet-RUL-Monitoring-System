@@ -46,6 +46,12 @@ flowchart LR
 
 > 8주차 MVP는 위 흐름을 Streamlit 앱 하나로 구현한 버전입니다 (`app_mvp/`).
 
+#### ⚙️ Version(homebrew 설치)
+Python == 3.10.17.  
+PastgreSQL(postgresql@18) == 18.7  
+Grafana == 13.4.0.  
+Mosquitto == 2.1.4.  
+
 ---
 
 ## 3. 데이터
@@ -56,7 +62,6 @@ flowchart LR
 - 하위셋 4종(FD001~FD004)이 운전조건 수와 고장 모드 수에 따라 난이도가 다름
 - `train`은 고장까지의 전체 이력, `test`는 고장 전 임의 시점에서 잘려 있고, 정답 파일에 각 엔진의 **마지막 시점 잔여수명**이 주어짐
 
-s
 
 ---
 
